@@ -921,7 +921,7 @@
         SANDBOX SAVE — DEMO mode uses a separate save and does not affect your real GPS Hunter profile.
       </div>
       <div class="filters">
-        <select id="radarBiomeSelect" aria-label="Hunt biome filter">
+        <select id="radarBiomeSelect" aria-label="Hunt biome filter" title="Locked to Auto GPS Biome in GPS mode">
           <option value="AUTO">Auto GPS Biome</option>
           <option value="All">All Biomes</option>
           <option value="Ruins">Ruins</option>
@@ -1429,6 +1429,7 @@
 
       function getEffectiveHuntBiome() {
         if (state.activeCraft && state.activeCraft.lureBiome) return state.activeCraft.lureBiome;
+        if (state.mode === "GPS") return getAutoBiome();
         const sel = document.getElementById("radarBiomeSelect")?.value || "AUTO";
         if (sel === "AUTO") return getAutoBiome();
         return sel;
@@ -2142,6 +2143,11 @@
           const prev = state.heading || 0;
           let delta = ((heading - prev + 540) % 360) - 180;
           state.heading = (prev + delta * 0.35 + 360) % 360;
+          if (state.gpsAccuracy !== null) {
+            state.gpsStatus = "±" + state.gpsAccuracy + "m · " + Math.round(state.heading) + "°";
+            const pill = document.getElementById("gpsPill");
+            if (pill && state.mode === "GPS") pill.textContent = "GPS: " + state.gpsStatus;
+          }
         }
       }
 
@@ -2602,6 +2608,17 @@
 
       function renderHunt() {
         document.getElementById("sandboxBanner").classList.toggle("hidden", state.mode !== "DEMO");
+        const biomeSel = document.getElementById("radarBiomeSelect");
+        if (biomeSel) {
+          if (state.mode === "GPS") {
+            biomeSel.value = "AUTO";
+            biomeSel.disabled = true;
+            biomeSel.style.opacity = "0.65";
+          } else {
+            biomeSel.disabled = false;
+            biomeSel.style.opacity = "1";
+          }
+        }
         const gpsPill = document.getElementById("gpsPill");
         gpsPill.textContent = state.mode === "GPS" ? ("GPS: " + state.gpsStatus) : "SANDBOX";
         gpsPill.classList.toggle("warn", state.mode !== "GPS" || state.gpsStatus.includes("Weak") || state.gpsStatus.includes("Blocked") || state.gpsStatus.includes("Acquiring"));
@@ -3158,6 +3175,11 @@
         b.textContent = state.mode;
         b.className = state.mode === "GPS" ? "mode-gps" : "mode-demo";
         document.getElementById("dpad").classList.toggle("hidden", state.mode === "GPS");
+        const biomeSel = document.getElementById("radarBiomeSelect");
+        if (biomeSel) {
+          biomeSel.disabled = state.mode === "GPS";
+          if (state.mode === "GPS") biomeSel.value = "AUTO";
+        }
       }
 
       function updateSoundBtn() {
@@ -3189,7 +3211,14 @@
           state = loadStateForMode(nextMode);
           selectedSpawnId = state.spawns[0]?.uid || null;
           updateModeBtn(); updateSoundBtn(); evaluateBadges(true);
-          if (nextMode === "GPS") startGpsSensors(); else stopGpsSensors();
+          if (nextMode === "GPS") {
+            if (typeof DeviceOrientationEvent !== "undefined" && typeof DeviceOrientationEvent.requestPermission === "function") {
+              DeviceOrientationEvent.requestPermission().catch(() => {});
+            }
+            startGpsSensors();
+          } else {
+            stopGpsSensors();
+          }
           if (!state.spawns.length && !state.lastScanAt) spawnWave(true);
           else renderHunt();
           renderDex(); renderParty(); renderBadges();
