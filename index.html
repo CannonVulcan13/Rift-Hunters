@@ -251,6 +251,33 @@
     .mini-pill.gold { color: #fde047; border-color: rgba(245, 158, 11, 0.6); background: rgba(245, 158, 11, 0.14); }
     .mini-pill.crimson { color: #fda4af; border-color: rgba(244, 63, 94, 0.65); background: rgba(244, 63, 94, 0.16); }
 
+    .gps-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 0.68rem;
+      font-weight: 800;
+      background: rgba(15, 23, 42, 0.88);
+      border: 1px solid rgba(52, 211, 153, 0.45);
+      color: #6ee7b7;
+    }
+    .gps-pill.warn {
+      border-color: rgba(245, 158, 11, 0.6);
+      color: #fde68a;
+    }
+    .sandbox-banner {
+      background: rgba(245, 158, 11, 0.16);
+      border: 1px solid rgba(245, 158, 11, 0.55);
+      color: #fde68a;
+      padding: 7px 11px;
+      border-radius: 10px;
+      font-size: 0.74rem;
+      font-weight: 800;
+      margin-bottom: 8px;
+    }
+
     .radar-wrap {
       position: relative;
       width: 100%;
@@ -890,8 +917,12 @@
   <main>
     <!-- HUNT VIEW -->
     <section id="viewHunt">
+      <div id="sandboxBanner" class="sandbox-banner hidden">
+        SANDBOX SAVE — DEMO mode uses a separate save and does not affect your real GPS Hunter profile.
+      </div>
       <div class="filters">
         <select id="radarBiomeSelect" aria-label="Hunt biome filter">
+          <option value="AUTO">Auto GPS Biome</option>
           <option value="All">All Biomes</option>
           <option value="Ruins">Ruins</option>
           <option value="Mire">Mire</option>
@@ -907,6 +938,7 @@
           <button type="button" data-radius="1000">1000m</button>
         </div>
         <button id="stormBtn" class="storm-btn" type="button">⚡ RIFT STORM</button>
+        <span id="gpsPill" class="gps-pill warn">GPS: IDLE</span>
         <span id="statusText" class="status-pill">Initializing radar...</span>
       </div>
 
@@ -1124,7 +1156,11 @@
       // =======================================================================
       // 1. CONSTANTS, BIOMES, MATCHUPS & 250-MONSTER DETERMINISTIC ROSTER
       // =======================================================================
-      const SAVE_KEY = "rift_hunters_save_v2";
+      const SAVE_KEYS = {
+        GPS: "rift_hunters_save_v3",
+        DEMO: "rift_hunters_sandbox_v3"
+      };
+      const LEGACY_SAVE_KEY = "rift_hunters_save_v2";
       const COOLDOWN_MS = 30 * 60 * 1000;
       const ENGAGE_RADIUS = 35;
 
@@ -1360,7 +1396,7 @@
       }
 
       // =======================================================================
-      // 2. TIME-OF-DAY RIFTS, MATCHUPS, DAILY BOUNTY & RADAR UNDERLAY
+      // 2. TIME-OF-DAY RIFTS, GPS BIOME GRID, MATCHUPS, BOUNTY & RADAR
       // =======================================================================
       function getTimePhase() {
         const h = new Date().getHours();
@@ -1371,6 +1407,31 @@
 
       function isStormActive() {
         return Number(state.riftStormUntil || 0) > Date.now();
+      }
+
+      function getBiomeFromCoords(lat, lng) {
+        if (typeof lat !== "number" || typeof lng !== "number" || Number.isNaN(lat) || Number.isNaN(lng)) {
+          return "Ruins";
+        }
+        const cellLat = Math.floor(lat * 440);
+        const cellLng = Math.floor(lng * 340);
+        const h = Math.abs((cellLat * 73856093) ^ (cellLng * 19349663));
+        return BIOMES[h % BIOMES.length];
+      }
+
+      function getAutoBiome() {
+        if (state.gpsCoords) return getBiomeFromCoords(state.gpsCoords.lat, state.gpsCoords.lng);
+        const cellX = Math.floor(state.pos.x / 250);
+        const cellY = Math.floor(state.pos.y / 250);
+        const h = Math.abs((cellX * 73856093) ^ (cellY * 19349663));
+        return BIOMES[h % BIOMES.length];
+      }
+
+      function getEffectiveHuntBiome() {
+        if (state.activeCraft && state.activeCraft.lureBiome) return state.activeCraft.lureBiome;
+        const sel = document.getElementById("radarBiomeSelect")?.value || "AUTO";
+        if (sel === "AUTO") return getAutoBiome();
+        return sel;
       }
 
       function getTodayKey() {
@@ -1426,8 +1487,10 @@
 
       function pickWeightedMonster(biomeFilter, radius, guaranteedReachable) {
         let effectiveBiome = biomeFilter;
-        if (effectiveBiome === "All" && state.activeCraft && state.activeCraft.lureBiome && Math.random() < 0.72) {
+        if (state.activeCraft && state.activeCraft.lureBiome) {
           effectiveBiome = state.activeCraft.lureBiome;
+        } else if (effectiveBiome === "AUTO") {
+          effectiveBiome = getAutoBiome();
         }
         const pool = (effectiveBiome && effectiveBiome !== "All")
           ? ROSTER.filter(m => m.biome === effectiveBiome)
@@ -1488,7 +1551,6 @@
         ctx.fillStyle = vig;
         ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
 
-        // Time-of-day atmospheric tint
         ctx.fillStyle = phase.tint;
         ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
 
@@ -1850,7 +1912,7 @@
       }
 
       // =======================================================================
-      // 4. STATE, PERSISTENCE & v1/v2/v3 MIGRATION
+      // 4. STATE, PERSISTENCE & OPTION A SANDBOX ISOLATION
       // =======================================================================
       function defaultShards() {
         return { Ruins: 0, Mire: 0, Cinder: 0, Briar: 0, Volt: 0, Abyss: 0 };
@@ -1861,10 +1923,14 @@
         return BIOMES.reduce((sum, b) => sum + (Number(s[b]) || 0), 0);
       }
 
-      function defaultState() {
+      function defaultState(mode = "DEMO") {
         return {
-          mode: "DEMO",
+          mode,
           pos: { x: 0, y: 0 },
+          gpsCoords: null,
+          gpsAccuracy: null,
+          gpsStatus: mode === "GPS" ? "Acquiring GPS..." : "Sandbox IDLE",
+          heading: 0,
           scanRadius: 150,
           soundEnabled: true,
           lastScanPos: null,
@@ -1875,7 +1941,6 @@
           party: [{ speciesId: "gloomfang", level: 5, xp: 0 }],
           caught: ["gloomfang"],
           spawns: [],
-          // v3 fields
           shards: defaultShards(),
           activeCraft: { lureBiome: null, primevalBeacon: false },
           craftCharges: { overclockedOrbs: 0 },
@@ -1900,9 +1965,9 @@
         };
       }
 
-      function sanitizeState(raw) {
+      function sanitizeState(raw, mode = "DEMO") {
         const incoming = raw && raw.state ? raw.state : raw;
-        const base = defaultState();
+        const base = defaultState(mode);
         if (!incoming || typeof incoming !== "object") return base;
 
         const validRadii = [150, 300, 500, 1000];
@@ -1956,9 +2021,13 @@
           ? { x: Number(incoming.lastScanPos.x), y: Number(incoming.lastScanPos.y) } : null;
 
         return {
-          mode: incoming.mode === "GPS" ? "GPS" : "DEMO",
+          mode,
           pos: incoming.pos && Number.isFinite(Number(incoming.pos.x)) && Number.isFinite(Number(incoming.pos.y))
             ? { x: Number(incoming.pos.x), y: Number(incoming.pos.y) } : { x: 0, y: 0 },
+          gpsCoords: null,
+          gpsAccuracy: null,
+          gpsStatus: mode === "GPS" ? "Acquiring GPS..." : "Sandbox IDLE",
+          heading: 0,
           scanRadius,
           soundEnabled: incoming.soundEnabled !== false,
           lastScanPos,
@@ -1998,25 +2067,34 @@
         };
       }
 
-      function loadState() {
+      function getSaveKeyForMode(mode) {
+        return mode === "GPS" ? SAVE_KEYS.GPS : SAVE_KEYS.DEMO;
+      }
+
+      function loadStateForMode(mode) {
         try {
-          const raw = localStorage.getItem(SAVE_KEY);
-          if (!raw) return defaultState();
-          return sanitizeState(JSON.parse(raw));
+          const key = getSaveKeyForMode(mode);
+          let raw = localStorage.getItem(key);
+          if (!raw && mode === "GPS") raw = localStorage.getItem(LEGACY_SAVE_KEY);
+          if (!raw) return defaultState(mode);
+          return sanitizeState(JSON.parse(raw), mode);
         } catch (err) {
-          return defaultState();
+          return defaultState(mode);
         }
       }
 
-      let state = loadState();
+      let activeMode = (localStorage.getItem(SAVE_KEYS.GPS) || localStorage.getItem(LEGACY_SAVE_KEY)) ? "GPS" : "DEMO";
+      let state = loadStateForMode(activeMode);
       let selectedSpawnId = state.spawns[0]?.uid || null;
       let battle = null;
       let gpsWatchId = null;
+      let lastGpsFix = null;
       let lastSaveLabel = "";
 
       function saveState() {
         try {
-          localStorage.setItem(SAVE_KEY, JSON.stringify(state));
+          const payload = Object.assign({}, state, { gpsCoords: undefined });
+          localStorage.setItem(getSaveKeyForMode(state.mode), JSON.stringify(payload));
           lastSaveLabel = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
         } catch (err) {}
         updateSaveMeta();
@@ -2026,18 +2104,108 @@
         const meta = document.getElementById("autoSaveMeta");
         if (meta) {
           meta.textContent = (lastSaveLabel ? "Auto-saved at " + lastSaveLabel : "Auto-save active") +
-            " · " + state.caught.length + "/250 caught · " + totalShards() + " shards.";
+            " (" + state.mode + " profile) · " + state.caught.length + "/250 caught · " + totalShards() + " shards.";
         }
       }
 
       // =======================================================================
-      // 5. WEB AUDIO API SOUND ENGINE & TENSE BATTLE MUSIC
+      // 5. LIVE GPS WATCHER & COMPASS ORIENTATION
+      // =======================================================================
+      function haversineMeters(lat1, lon1, lat2, lon2) {
+        const R = 6371000;
+        const toRad = d => d * Math.PI / 180;
+        const dLat = toRad(lat2 - lat1);
+        const dLon = toRad(lon2 - lon1);
+        const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+        return 2 * R * Math.asin(Math.min(1, Math.sqrt(a)));
+      }
+
+      function bearingDeg(lat1, lon1, lat2, lon2) {
+        const toRad = d => d * Math.PI / 180;
+        const y = Math.sin(toRad(lon2 - lon1)) * Math.cos(toRad(lat2));
+        const x = Math.cos(toRad(lat1)) * Math.sin(toRad(lat2)) -
+          Math.sin(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.cos(toRad(lon2 - lon1));
+        return (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
+      }
+
+      function handleOrientationEvent(ev) {
+        if (state.mode !== "GPS") return;
+        let heading = null;
+        if (typeof ev.webkitCompassHeading === "number" && !Number.isNaN(ev.webkitCompassHeading)) {
+          heading = ev.webkitCompassHeading;
+        } else if (ev.absolute && typeof ev.alpha === "number" && !Number.isNaN(ev.alpha)) {
+          heading = (360 - ev.alpha) % 360;
+        } else if (typeof ev.alpha === "number" && !Number.isNaN(ev.alpha)) {
+          heading = (360 - ev.alpha) % 360;
+        }
+        if (heading !== null) {
+          const prev = state.heading || 0;
+          let delta = ((heading - prev + 540) % 360) - 180;
+          state.heading = (prev + delta * 0.35 + 360) % 360;
+        }
+      }
+
+      function startGpsSensors() {
+        stopGpsSensors();
+        if (!navigator.geolocation) {
+          state.gpsStatus = "GPS unsupported";
+          renderHunt();
+          return;
+        }
+        state.gpsStatus = "Acquiring GPS...";
+        renderHunt();
+
+        gpsWatchId = navigator.geolocation.watchPosition(
+          pos => {
+            const { latitude, longitude, accuracy, heading } = pos.coords;
+            if (!lastGpsFix) {
+              lastGpsFix = { lat: latitude, lng: longitude };
+              state.pos = { x: 0, y: 0 };
+            } else {
+              const dist = haversineMeters(lastGpsFix.lat, lastGpsFix.lng, latitude, longitude);
+              const brg = bearingDeg(lastGpsFix.lat, lastGpsFix.lng, latitude, longitude);
+              const rad = brg * Math.PI / 180;
+              state.pos = { x: Math.sin(rad) * dist, y: -Math.cos(rad) * dist };
+              if (dist >= 4 && (heading === null || Number.isNaN(heading))) {
+                state.heading = brg;
+              }
+            }
+            if (typeof heading === "number" && !Number.isNaN(heading)) {
+              state.heading = heading;
+            }
+            state.gpsCoords = { lat: latitude, lng: longitude };
+            state.gpsAccuracy = Math.round(accuracy || 0);
+            state.gpsStatus = "±" + state.gpsAccuracy + "m · " + Math.round(state.heading) + "°";
+            saveState();
+            renderHunt();
+          },
+          err => {
+            state.gpsStatus = err.code === 1 ? "GPS Blocked" : "GPS Weak";
+            toast("GPS issue: " + (err.code === 1 ? "Allow Location in Chrome site settings." : "Move outdoors for lock."));
+            renderHunt();
+          },
+          { enableHighAccuracy: true, maximumAge: 1500, timeout: 15000 }
+        );
+
+        window.addEventListener("deviceorientationabsolute", handleOrientationEvent, true);
+        window.addEventListener("deviceorientation", handleOrientationEvent, true);
+      }
+
+      function stopGpsSensors() {
+        if (gpsWatchId !== null && navigator.geolocation) {
+          navigator.geolocation.clearWatch(gpsWatchId);
+          gpsWatchId = null;
+        }
+        window.removeEventListener("deviceorientationabsolute", handleOrientationEvent, true);
+        window.removeEventListener("deviceorientation", handleOrientationEvent, true);
+      }
+
+      // =======================================================================
+      // 6. WEB AUDIO API SOUND ENGINE & TENSE BATTLE MUSIC
       // =======================================================================
       const AudioEngine = (() => {
         let ctx = null, master = null, musicGain = null, timer = null, step = 0, playing = false, intensity = "normal";
-
         function enabled() { return state && state.soundEnabled !== false; }
-
         function ensure() {
           if (!enabled()) return null;
           try {
@@ -2056,7 +2224,6 @@
             return ctx;
           } catch (e) { return null; }
         }
-
         function tone(f0, f1, dur, type = "sine", vol = 0.22, delay = 0, dest = null) {
           try {
             const c = ensure();
@@ -2076,7 +2243,6 @@
             osc.stop(now + dur + 0.02);
           } catch (e) {}
         }
-
         function musicTick() {
           if (!playing || !enabled()) return;
           const seq = intensity === "primeval"
@@ -2089,20 +2255,15 @@
           if (step % 4 === 0) tone(f * 4, f * 4, 0.44, "triangle", 0.06, 0, musicGain);
           step++;
         }
-
         return {
           unlock: ensure,
           ui: () => tone(560, 740, 0.05, "triangle", 0.1),
           step: () => tone(135, 85, 0.04, "sine", 0.08),
           scan: deep => {
             const st = state.sonarTone || "classic";
-            if (st === "harmonic") {
-              tone(523, 784, 0.22, "sine", 0.15); tone(659, 1046, 0.28, "triangle", 0.12, 0.1);
-            } else if (st === "deep" || deep) {
-              tone(360, 880, 0.24, "sine", 0.18); tone(210, 105, 0.65, "sine", 0.15, 0.18);
-            } else {
-              tone(660, 1180, 0.15, "sine", 0.15);
-            }
+            if (st === "harmonic") { tone(523, 784, 0.22, "sine", 0.15); tone(659, 1046, 0.28, "triangle", 0.12, 0.1); }
+            else if (st === "deep" || deep) { tone(360, 880, 0.24, "sine", 0.18); tone(210, 105, 0.65, "sine", 0.15, 0.18); }
+            else { tone(660, 1180, 0.15, "sine", 0.15); }
           },
           alert: isPrime => {
             if (isPrime) { tone(220, 311, 0.3, "sawtooth", 0.12); tone(466, 622, 0.4, "sine", 0.14, 0.22); }
@@ -2129,15 +2290,13 @@
           stopMusic: () => {
             playing = false;
             if (timer) { clearInterval(timer); timer = null; }
-            if (ctx && musicGain) {
-              try { musicGain.gain.setValueAtTime(0.0001, ctx.currentTime); } catch (e) {}
-            }
+            if (ctx && musicGain) { try { musicGain.gain.setValueAtTime(0.0001, ctx.currentTime); } catch (e) {} }
           }
         };
       })();
 
       // =======================================================================
-      // 6. TOAST, SEEKER RANK, BADGES & TITLES
+      // 7. TOAST, SEEKER RANK, BADGES & TITLES
       // =======================================================================
       let toastTimer = null;
       function toast(msg) {
@@ -2164,10 +2323,7 @@
         const bio = {}; const bioTot = {};
         BIOMES.forEach(b => { bio[b] = 0; bioTot[b] = 0; });
         ROSTER.forEach(m => bioTot[m.biome]++);
-        state.caught.forEach(id => {
-          const m = BY_ID[id];
-          if (m) { rar[m.rarity]++; bio[m.biome]++; }
-        });
+        state.caught.forEach(id => { const m = BY_ID[id]; if (m) { rar[m.rarity]++; bio[m.biome]++; } });
         const total = state.caught.length;
 
         const defs = [
@@ -2185,7 +2341,6 @@
           { id: "dex_75",  track: "milestone", name: "Deep Archivist",        icon: "75%",  cur: total, req: 188, desc: "Catch 188 unique monsters.", perk: "Perk: Highlight unowned biomes in DEX.", style: "gold" },
           { id: "dex_100", track: "milestone", name: "Sovereign of the Rift", icon: "100%", cur: total, req: 250, desc: "Catch all 250 monsters.",    perk: "Primeval HUD aura & Completionist Seal.", style: "primeval" },
 
-          // v3 Skill & Story Badges + Titles
           { id: "skill_sharp",    track: "skill", name: "Sharpshooter",         icon: "◎", cur: state.maxCritStreak, req: 10, desc: "Land 10 consecutive 1.5× CRIT strikes.",           perk: "Title: The Metronome",    title: "The Metronome", style: "gold" },
           { id: "skill_david",    track: "skill", name: "David vs. Goliath",    icon: "⚔", cur: state.davidWins,     req: 1,  desc: "Defeat a monster 5+ levels higher.",               perk: "Title: Giantkiller",      title: "Giantkiller" },
           { id: "skill_underdog", track: "skill", name: "Underdog",             icon: "⛨", cur: state.underdogWins,  req: 1,  desc: "Win a battle at a 0.75× RES disadvantage.",        perk: "Title: Against the Tide", title: "Against the Tide" },
@@ -2197,15 +2352,8 @@
         ];
 
         for (const b of BIOMES) {
-          defs.push({
-            id: "bio_" + b.toLowerCase(), track: "biome", name: b + " Archive Master", icon: "⬢",
-            cur: bio[b], req: bioTot[b], desc: "Catch every " + b + " monster.", perk: "Biome mastered.", style: "gold"
-          });
-          defs.push({
-            id: "spec_" + b.toLowerCase(), track: "specialist", name: b + " Specialist", icon: "★",
-            cur: (state.battleWinsByBiome && state.battleWinsByBiome[b]) || 0, req: 15,
-            desc: "Win 15 battles using a " + b + " monster.", perk: "Unlocks " + b + " Radar Skin.", style: "gold"
-          });
+          defs.push({ id: "bio_" + b.toLowerCase(), track: "biome", name: b + " Archive Master", icon: "⬢", cur: bio[b], req: bioTot[b], desc: "Catch every " + b + " monster.", perk: "Biome mastered.", style: "gold" });
+          defs.push({ id: "spec_" + b.toLowerCase(), track: "specialist", name: b + " Specialist", icon: "★", cur: (state.battleWinsByBiome && state.battleWinsByBiome[b]) || 0, req: 15, desc: "Win 15 battles using a " + b + " monster.", perk: "Unlocks " + b + " Radar Skin.", style: "gold" });
         }
         return defs;
       }
@@ -2216,7 +2364,6 @@
         if (info.tier > 0) document.body.classList.add("rank-tier-" + info.tier);
         const isComp = state.completionistSeal || state.caught.length >= ROSTER.length;
         if (isComp) document.body.classList.add("completionist-seal");
-
         const displayTitle = state.selectedTitle ? (state.selectedTitle.toUpperCase() + " · LV." + info.level) : (info.title.toUpperCase() + " · LV." + info.level);
         document.getElementById("seekerTitleText").textContent = (isComp ? "♛ " : "") + displayTitle;
         document.getElementById("seekerBarFill").style.width = info.pct + "%";
@@ -2227,16 +2374,11 @@
         const defs = getBadgeDefs();
         const earned = new Set(state.earnedBadges || []);
         const newly = [];
-        for (const d of defs) {
-          if (d.cur >= d.req && !earned.has(d.id)) { earned.add(d.id); newly.push(d); }
-        }
+        for (const d of defs) { if (d.cur >= d.req && !earned.has(d.id)) { earned.add(d.id); newly.push(d); } }
         state.earnedBadges = [...earned];
         if (state.caught.length >= ROSTER.length) state.completionistSeal = true;
         applySeekerVisuals();
-        if (!silent && newly.length) {
-          AudioEngine.badge();
-          toast("Badge Earned: " + newly[0].name + (newly.length > 1 ? " (+" + (newly.length - 1) + ")" : "") + "!");
-        }
+        if (!silent && newly.length) { AudioEngine.badge(); toast("Badge Earned: " + newly[0].name + "!"); }
       }
 
       function awardSeekerXp(species, isNew, mult = 1) {
@@ -2272,21 +2414,15 @@
       }
 
       // =======================================================================
-      // 7. SCANNING, MOVE-TO-RESCAN LOCK & RADAR
+      // 8. SCANNING, RADAR & UI RENDERERS
       // =======================================================================
       function getScanLockStatus() {
         if (!state.lastScanPos || !state.lastScanAt) return { locked: false, distRemaining: 0, msRemaining: 0 };
         const cfg = SCAN_CONFIG[state.scanRadius] || SCAN_CONFIG[150];
         const moved = Math.hypot(state.pos.x - state.lastScanPos.x, state.pos.y - state.lastScanPos.y);
         const elapsed = Date.now() - state.lastScanAt;
-        if (moved >= cfg.moveReq || elapsed >= COOLDOWN_MS) {
-          return { locked: false, distRemaining: 0, msRemaining: 0 };
-        }
-        return {
-          locked: true,
-          distRemaining: Math.max(1, Math.ceil(cfg.moveReq - moved)),
-          msRemaining: Math.max(0, COOLDOWN_MS - elapsed)
-        };
+        if (moved >= cfg.moveReq || elapsed >= COOLDOWN_MS) return { locked: false, distRemaining: 0, msRemaining: 0 };
+        return { locked: true, distRemaining: Math.max(1, Math.ceil(cfg.moveReq - moved)), msRemaining: Math.max(0, COOLDOWN_MS - elapsed) };
       }
 
       function updateScanButton() {
@@ -2303,61 +2439,47 @@
         if (!btn) return;
         if (isStormActive()) {
           const leftSec = Math.ceil((state.riftStormUntil - Date.now()) / 1000);
-          const m = Math.floor(leftSec / 60);
-          const s = String(leftSec % 60).padStart(2, "0");
-          btn.textContent = "⚡ STORM " + m + ":" + s;
-          btn.classList.add("active");
-          wrap?.classList.add("storm-on");
+          btn.textContent = "⚡ STORM " + Math.floor(leftSec / 60) + ":" + String(leftSec % 60).padStart(2, "0");
+          btn.classList.add("active"); wrap?.classList.add("storm-on");
         } else {
-          btn.textContent = "⚡ RIFT STORM";
-          btn.classList.remove("active");
-          wrap?.classList.remove("storm-on");
+          btn.textContent = "⚡ RIFT STORM"; btn.classList.remove("active"); wrap?.classList.remove("storm-on");
         }
       }
 
       function spawnWave(force = false) {
         const lock = getScanLockStatus();
-        if (!force && lock.locked) {
-          const mins = Math.ceil(lock.msRemaining / 60000);
-          return toast("Move " + lock.distRemaining + "m or wait " + mins + "m to rescan.");
-        }
+        if (!force && lock.locked) return toast("Move " + lock.distRemaining + "m or wait " + Math.ceil(lock.msRemaining / 60000) + "m to rescan.");
 
         const cfg = SCAN_CONFIG[state.scanRadius] || SCAN_CONFIG[150];
         const count = cfg.min + Math.floor(Math.random() * (cfg.max - cfg.min + 1));
-        const biomeFilter = document.getElementById("radarBiomeSelect").value || "All";
+        const biomeFilter = document.getElementById("radarBiomeSelect").value || "AUTO";
         const avgPartyLv = Math.max(1, Math.round(state.party.reduce((s, p) => s + p.level, 0) / state.party.length));
         const spawns = [];
-        let foundRare = null;
-        let usedBeacon = false;
+        let foundRare = null, usedBeacon = false;
 
         for (let i = 0; i < count; i++) {
           const isGuaranteedClose = (i === 0);
-          let mon;
-          let isBeaconHit = false;
+          let mon, isBeaconHit = false;
           if (!isGuaranteedClose && state.scanRadius === 1000 && state.activeCraft.primevalBeacon && !usedBeacon) {
             const hiPool = ROSTER.filter(m => m.rarity === "Primeval" || m.rarity === "Apex");
             mon = hiPool[Math.floor(Math.random() * hiPool.length)];
-            usedBeacon = true;
-            isBeaconHit = true;
+            usedBeacon = true; isBeaconHit = true;
           } else {
             mon = pickWeightedMonster(biomeFilter, state.scanRadius, isGuaranteedClose);
           }
-
           const isOuterLocked = isBeaconHit || (state.scanRadius === 1000 && (mon.rarity === "Apex" || mon.rarity === "Primeval"));
           const angle = Math.random() * Math.PI * 2;
           const dist = isGuaranteedClose ? (10 + Math.random() * 22)
             : isOuterLocked ? (800 + Math.random() * 200)
             : (40 + Math.random() * Math.max(20, state.scanRadius - 50));
-
-          const lvl = Math.max(1, avgPartyLv + Math.floor(Math.random() * 5) - 2);
           spawns.push({
             uid: "sp_" + Date.now() + "_" + i + "_" + Math.floor(Math.random() * 9999),
-            speciesId: mon.id, level: lvl,
+            speciesId: mon.id,
+            level: Math.max(1, avgPartyLv + Math.floor(Math.random() * 5) - 2),
             x: state.pos.x + Math.cos(angle) * dist,
             y: state.pos.y + Math.sin(angle) * dist,
             isOuterDeep: isOuterLocked && state.scanRadius === 1000
           });
-
           if (mon.rarity === "Primeval") foundRare = "Primeval";
           else if (mon.rarity === "Apex" && foundRare !== "Primeval") foundRare = "Apex";
         }
@@ -2372,9 +2494,8 @@
 
         AudioEngine.scan(state.scanRadius === 1000);
         if (foundRare) setTimeout(() => AudioEngine.alert(foundRare === "Primeval"), 260);
-        saveState();
-        renderHunt();
-        if (!force) toast("Scanned " + spawns.length + " signals within " + state.scanRadius + "m!");
+        saveState(); renderHunt();
+        if (!force) toast("Scanned " + spawns.length + " signals in " + getEffectiveHuntBiome() + "!");
       }
 
       function drawRadar(now) {
@@ -2385,7 +2506,7 @@
         const cx = w / 2, cy = h / 2;
         const rPx = Math.min(w, h) * 0.43;
         const scale = rPx / state.scanRadius;
-        const biome = document.getElementById("radarBiomeSelect").value || "All";
+        const biome = getEffectiveHuntBiome();
         const reticleColor = isStormActive() ? "#f43f5e" : getActiveReticleColor();
 
         ctx.clearRect(0, 0, w, h);
@@ -2406,8 +2527,6 @@
         if (state.scanRadius === 1000) {
           ctx.strokeStyle = "rgba(232,121,249,0.58)"; ctx.lineWidth = 1.5 * dpr; ctx.setLineDash([5 * dpr, 6 * dpr]);
           ctx.beginPath(); ctx.arc(cx, cy, 800 * scale, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
-          ctx.fillStyle = "rgba(232,121,249,0.9)"; ctx.font = "700 " + Math.round(10 * dpr) + "px system-ui, sans-serif";
-          ctx.textAlign = "center"; ctx.fillText("800m OUTER ZONE", cx, cy - 800 * scale + 13 * dpr);
         }
 
         ctx.fillStyle = "rgba(16,185,129,0.12)";
@@ -2426,7 +2545,6 @@
             ctx.strokeStyle = inRange ? "#34d399" : "#facc15"; ctx.lineWidth = 2.4 * dpr;
             ctx.beginPath(); ctx.arc(px, py, 13 * dpr, 0, Math.PI * 2); ctx.stroke();
           }
-
           ctx.fillStyle = TIER_COLOR[m.rarity] || "#f43f5e";
           ctx.beginPath(); ctx.arc(px, py, (inRange ? 7.5 : 6) * dpr, 0, Math.PI * 2); ctx.fill();
           ctx.strokeStyle = "#fff"; ctx.lineWidth = 1.4 * dpr; ctx.stroke();
@@ -2437,17 +2555,31 @@
           ctx.fillText(m.name.split(" ")[0] + " · " + Math.round(dist) + "m", px, py + 21 * dpr);
         }
 
+        // Compass-rotated player arrow
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.rotate(((state.heading || 0) * Math.PI) / 180);
         ctx.fillStyle = reticleColor;
         ctx.beginPath();
-        ctx.moveTo(cx, cy - 8 * dpr); ctx.lineTo(cx + 6 * dpr, cy + 6 * dpr);
-        ctx.lineTo(cx, cy + 2.5 * dpr); ctx.lineTo(cx - 6 * dpr, cy + 6 * dpr);
-        ctx.closePath(); ctx.fill(); ctx.strokeStyle = "#fff"; ctx.lineWidth = 1.2 * dpr; ctx.stroke();
+        ctx.moveTo(0, -11 * dpr);
+        ctx.lineTo(7.5 * dpr, 8 * dpr);
+        ctx.lineTo(0, 3.5 * dpr);
+        ctx.lineTo(-7.5 * dpr, 8 * dpr);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = "#fff";
+        ctx.lineWidth = 1.3 * dpr;
+        ctx.stroke();
+        ctx.restore();
       }
 
       function renderHuntBuffsAndBounty() {
         const phase = getTimePhase();
-        const buffs = [];
-        buffs.push('<span class="mini-pill">' + phase.label + (phase.boost.length ? ' (+' + phase.boost.join('/') + ')' : '') + '</span>');
+        const zone = getEffectiveHuntBiome();
+        const buffs = [
+          '<span class="mini-pill">ZONE: ' + zone.toUpperCase() + '</span>',
+          '<span class="mini-pill">' + phase.label + (phase.boost.length ? ' (+' + phase.boost.join('/') + ')' : '') + '</span>'
+        ];
         if (state.critStreak >= 3) buffs.push('<span class="mini-pill gold">🔥 HOT HAND ' + state.critStreak + '</span>');
         if (state.activeCraft.lureBiome) buffs.push('<span class="mini-pill">🧲 Lure: ' + state.activeCraft.lureBiome + '</span>');
         if (state.activeCraft.primevalBeacon) buffs.push('<span class="mini-pill crimson">♛ Beacon Ready</span>');
@@ -2469,13 +2601,16 @@
       }
 
       function renderHunt() {
+        document.getElementById("sandboxBanner").classList.toggle("hidden", state.mode !== "DEMO");
+        const gpsPill = document.getElementById("gpsPill");
+        gpsPill.textContent = state.mode === "GPS" ? ("GPS: " + state.gpsStatus) : "SANDBOX";
+        gpsPill.classList.toggle("warn", state.mode !== "GPS" || state.gpsStatus.includes("Weak") || state.gpsStatus.includes("Blocked") || state.gpsStatus.includes("Acquiring"));
+
         document.getElementById("radarLegend").innerHTML =
           '<span style="color:' + getActiveReticleColor() + ';">●</span> 35m Engage Ring &nbsp;|&nbsp; ' + state.scanRadius + 'm Scan';
         document.getElementById("statusText").textContent =
           state.mode + " · Caught: " + state.caught.length + "/250 · Shards: " + totalShards();
-        updateScanButton();
-        updateStormButton();
-        renderHuntBuffsAndBounty();
+        updateScanButton(); updateStormButton(); renderHuntBuffsAndBounty();
 
         const card = document.getElementById("targetCard");
         const s = state.spawns.find(x => x.uid === selectedSpawnId) || state.spawns[0];
@@ -2512,7 +2647,7 @@
       }
 
       // =======================================================================
-      // 8. DEX (+ LORE), PARTY (+ CRAFTING & GHOST DUEL), BADGES (+ SKINS) & INFO
+      // 9. DEX, PARTY, BADGES, INFO & BATTLE ARENA
       // =======================================================================
       function openLoreModal(m) {
         const catches = (state.catchCountBySpecies && state.catchCountBySpecies[m.id]) || (state.caught.includes(m.id) ? 1 : 0);
@@ -2547,17 +2682,14 @@
           if (opt.value === "All") continue;
           opt.textContent = (hasArchivist && bCounts[opt.value] > 0) ? (opt.value + " ★ (" + bCounts[opt.value] + " left)") : opt.value;
         }
-
         const q = document.getElementById("dexSearch").value.trim().toLowerCase();
         const biome = bSel.value;
         const rarity = document.getElementById("dexRaritySelect").value;
-
         const list = ROSTER.filter(m =>
           (biome === "All" || m.biome === biome) &&
           (rarity === "All" || m.rarity === rarity) &&
           (!q || m.name.toLowerCase().includes(q) || m.biome.toLowerCase().includes(q) || m.morph.toLowerCase().includes(q) || m.rarity.toLowerCase().includes(q))
         );
-
         document.getElementById("dexSummary").textContent = "Showing " + list.length + " of 250 · Caught: " + state.caught.length + " (tap any card for Lore)";
         const grid = document.getElementById("dexGrid");
         grid.innerHTML = list.map(m => {
@@ -2590,31 +2722,23 @@
             '<button id="craftBeaconBtn" class="accent" type="button">PRIMEVAL BEACON (5 ANY)</button>' +
             '<button id="craftOrbBtn" class="primary" type="button">OVERCLOCKED ORB (2 ANY)</button>' +
           '</div>';
-
         document.getElementById("craftLureBtn").addEventListener("click", () => {
           const b = document.getElementById("lureBiomeSel").value;
           if ((state.shards[b] || 0) < 3) return toast("Need 3 " + b + " shards.");
-          state.shards[b] -= 3;
-          state.activeCraft.lureBiome = b;
+          state.shards[b] -= 3; state.activeCraft.lureBiome = b;
           AudioEngine.badge(); saveState(); renderParty(); toast(b + " Lure primed for next SCAN!");
         });
-
         document.getElementById("craftBeaconBtn").addEventListener("click", () => {
           if (totalShards() < 5) return toast("Need 5 total shards.");
           let rem = 5;
-          for (const b of BIOMES) {
-            while (rem > 0 && state.shards[b] > 0) { state.shards[b]--; rem--; }
-          }
+          for (const b of BIOMES) while (rem > 0 && state.shards[b] > 0) { state.shards[b]--; rem--; }
           state.activeCraft.primevalBeacon = true;
           AudioEngine.badge(); saveState(); renderParty(); toast("Primeval Beacon ready for next 1000m SCAN!");
         });
-
         document.getElementById("craftOrbBtn").addEventListener("click", () => {
           if (totalShards() < 2) return toast("Need 2 total shards.");
           let rem = 2;
-          for (const b of BIOMES) {
-            while (rem > 0 && state.shards[b] > 0) { state.shards[b]--; rem--; }
-          }
+          for (const b of BIOMES) while (rem > 0 && state.shards[b] > 0) { state.shards[b]--; rem--; }
           state.craftCharges.overclockedOrbs++;
           AudioEngine.badge(); saveState(); renderParty(); toast("Crafted Overclocked Orb (+25% capture)!");
         });
@@ -2624,10 +2748,10 @@
         const panel = document.getElementById("ghostDuelPanel");
         const top3 = state.party.slice(0, 3).map(p => ({ speciesId: p.speciesId, level: p.level }));
         let code = "";
-        try { code = btoa(JSON.stringify({ v: 3, t: "duel", team: top3 })); } catch (e) {}
+        try { code = btoa(JSON.stringify({ v: 3, t: "duel", mode: state.mode, team: top3 })); } catch (e) {}
         panel.innerHTML =
           '<div style="font-size:0.7rem;font-weight:900;letter-spacing:0.12em;color:#e879f9;">CO-OP / GHOST DUEL (3v3 RELAY)</div>' +
-          '<div style="font-size:0.74rem;color:var(--muted);margin:4px 0 8px;">Share your top 3 monsters as a Challenge Code, or paste a friend\'s code to duel instantly without affecting your main save.</div>' +
+          '<div style="font-size:0.74rem;color:var(--muted);margin:4px 0 8px;">Share your top 3 monsters as a Challenge Code, or paste a friend\'s code to duel instantly.</div>' +
           '<div class="row" style="margin-bottom:6px;">' +
             '<input id="duelExportCode" type="text" readonly value="' + code + '" style="font-family:monospace;font-size:0.7rem;" />' +
             '<button id="copyDuelBtn" type="button">COPY CODE</button>' +
@@ -2636,7 +2760,6 @@
             '<input id="duelImportCode" type="text" placeholder="Paste Challenge Code here..." style="font-family:monospace;font-size:0.7rem;" />' +
             '<button id="startDuelBtn" class="accent" type="button">DUEL!</button>' +
           '</div>';
-
         document.getElementById("copyDuelBtn").addEventListener("click", () => {
           const el = document.getElementById("duelExportCode"); el.select();
           try { document.execCommand("copy"); toast("Challenge Code copied!"); } catch (e) { toast("Copy manually."); }
@@ -2653,8 +2776,7 @@
       }
 
       function renderParty() {
-        renderCraftingPanel();
-        renderGhostDuelPanel();
+        renderCraftingPanel(); renderGhostDuelPanel();
         const box = document.getElementById("partyList");
         box.innerHTML = state.party.map((p, idx) => {
           const m = BY_ID[p.speciesId] || ROSTER[0];
@@ -2692,7 +2814,6 @@
         const panel = document.getElementById("customizationPanel");
         const earned = new Set(state.earnedBadges || []);
         const unlockedTitles = ["", ...getBadgeDefs().filter(d => d.title && earned.has(d.id)).map(d => d.title)];
-
         panel.innerHTML =
           '<div style="font-size:0.7rem;font-weight:900;letter-spacing:0.12em;color:var(--cyan);margin-bottom:6px;">RADAR SKIN, SONAR TONE &amp; HUNTER TITLE</div>' +
           '<div class="row">' +
@@ -2703,7 +2824,6 @@
             '<select id="toneSelect">' + SONAR_TONES.map(t => '<option value="' + t.id + '"' + (state.sonarTone === t.id ? " selected" : "") + '>' + t.name + '</option>').join("") + '</select>' +
             '<select id="titleSelect">' + unlockedTitles.map(t => '<option value="' + t + '"' + (state.selectedTitle === t ? " selected" : "") + '>' + (t || "Default Rank Title") + '</option>').join("") + '</select>' +
           '</div>';
-
         document.getElementById("skinSelect").addEventListener("change", e => { state.radarSkin = e.target.value; saveState(); renderHunt(); toast("Radar skin updated!"); });
         document.getElementById("toneSelect").addEventListener("change", e => { state.sonarTone = e.target.value; AudioEngine.scan(false); saveState(); });
         document.getElementById("titleSelect").addEventListener("change", e => { state.selectedTitle = e.target.value; applySeekerVisuals(); saveState(); });
@@ -2714,7 +2834,6 @@
         const defs = getBadgeDefs();
         const earnedCount = defs.filter(d => d.cur >= d.req).length;
         document.getElementById("badgesSummary").textContent = "Earned: " + earnedCount + "/" + defs.length + " · Dex: " + state.caught.length + "/250";
-
         const group = (title, items) =>
           '<div class="badge-section-title">' + title + '</div><div class="badge-grid">' +
           items.map(d => {
@@ -2727,7 +2846,6 @@
               '<div class="badge-prog-track"><div class="badge-prog-fill" style="width:' + pct + '%;"></div></div>' +
             '</div>';
           }).join("") + '</div>';
-
         document.getElementById("badgesContainer").innerHTML =
           group("Rarity & Primeval Mastery", defs.filter(d => d.track === "rarity")) +
           group("Dex Completion Milestones", defs.filter(d => d.track === "milestone")) +
@@ -2737,16 +2855,15 @@
       }
 
       const BIOME_DESCRIPTIONS = {
-        Ruins:  { desc: "Collapsed masonry, exposed rebar, cracked plazas, and weathered monoliths reclaimed by shadows.", primes: "Obsidian Sovereign (Monolith Colossus) · Eon Sepulcher (Reliquary Sentinel)" },
-        Mire:   { desc: "Heavy fog, black standing water, slick roots, and oil-sheen puddles clinging to low ground.", primes: "Sunken Demiurge (Bog Leviathan) · Bog Leviathan (Fen Choir-Wraith)" },
-        Cinder: { desc: "Scorched asphalt, glowing embers, ash drifts, and heat-warped air rising from fractured vents.", primes: "Pyre Architect (Pyre Forgelord) · Caldera Titan (Ash Seraph)" },
-        Briar:  { desc: "Dense bramble walls, strangler vines, amber sap, and thorny canopies swallowing paths and fences.", primes: "Worldroot Ancient (Thorn Sovereign) · Thornwarden Prime (Spore Archdruid)" },
-        Volt:   { desc: "Buzzing conduits, ozone haze, static-charged pylons, and jagged arc-light cutting through dusk.", primes: "Tempest Monolith (Arc Titan) · Aether Dynamo (Conduit Valkyrie)" },
-        Abyss:  { desc: "Bottomless violet-black rifts, inverted horizons, drifting debris, and gravity-warped silence.", primes: "Trench Cosmocrat (Void Emperor) · Void Horizon (Rift Weaver)" }
+        Ruins:  { desc: "Collapsed masonry, exposed rebar, cracked plazas, and weathered monoliths reclaimed by shadows.", primes: "Obsidian Sovereign · Eon Sepulcher" },
+        Mire:   { desc: "Heavy fog, black standing water, slick roots, and oil-sheen puddles clinging to low ground.", primes: "Sunken Demiurge · Bog Leviathan" },
+        Cinder: { desc: "Scorched asphalt, glowing embers, ash drifts, and heat-warped air rising from fractured vents.", primes: "Pyre Architect · Caldera Titan" },
+        Briar:  { desc: "Dense bramble walls, strangler vines, amber sap, and thorny canopies swallowing paths and fences.", primes: "Worldroot Ancient · Thornwarden Prime" },
+        Volt:   { desc: "Buzzing conduits, ozone haze, static-charged pylons, and jagged arc-light cutting through dusk.", primes: "Tempest Monolith · Aether Dynamo" },
+        Abyss:  { desc: "Bottomless violet-black rifts, inverted horizons, drifting debris, and gravity-warped silence.", primes: "Trench Cosmocrat · Void Horizon" }
       };
 
       let infoMatrixFocus = "All";
-
       function renderInfo() {
         const wrap = document.getElementById("infoMatrixWrap");
         if (wrap) {
@@ -2768,13 +2885,10 @@
           html += '</tbody></table>';
           wrap.innerHTML = html;
         }
-
         const grid = document.getElementById("infoBiomeGrid");
         if (grid) {
           grid.innerHTML = BIOMES.map(b => {
-            const bc = BIOME_COLORS[b];
-            const mu = BIOME_MATCHUPS[b];
-            const info = BIOME_DESCRIPTIONS[b];
+            const bc = BIOME_COLORS[b], mu = BIOME_MATCHUPS[b], info = BIOME_DESCRIPTIONS[b];
             return '<div class="info-biome-card">' +
               '<div style="font-weight:900;font-size:0.9rem;"><span class="info-swatch" style="background:' + bc.primary + ';"></span>' + b + '</div>' +
               '<div style="font-size:0.75rem;color:var(--muted);line-height:1.38;">' + info.desc + '</div>' +
@@ -2786,9 +2900,7 @@
         }
       }
 
-      // =======================================================================
-      // 9. LIVE TURN-BASED BATTLE ARENA, HOT HAND, SURGE & GHOST DUEL
-      // =======================================================================
+      // Battle arena
       function getPlayerMaxHp(mon) {
         const sp = BY_ID[mon.speciesId];
         const base = sp.hp + mon.level * 6;
@@ -2798,14 +2910,10 @@
 
       function refreshBattleUI() {
         if (!battle) return;
-        const pSpec = BY_ID[battle.activeMon.speciesId];
-        const eSpec = BY_ID[battle.spawn.speciesId];
+        const pSpec = BY_ID[battle.activeMon.speciesId], eSpec = BY_ID[battle.spawn.speciesId];
         const pMu = getBiomeMultiplier(pSpec.biome, eSpec.biome, eSpec.rarity);
         const eMu = getBiomeMultiplier(eSpec.biome, pSpec.biome, pSpec.rarity);
-        const pill = mu => mu.label === "ADV"
-          ? '<span class="mu-pill mu-adv">ADV ' + mu.mult + '×</span>'
-          : (mu.label === "RES" ? '<span class="mu-pill mu-res">RES ' + mu.mult + '×</span>' : "");
-
+        const pill = mu => mu.label === "ADV" ? '<span class="mu-pill mu-adv">ADV ' + mu.mult + '×</span>' : (mu.label === "RES" ? '<span class="mu-pill mu-res">RES ' + mu.mult + '×</span>' : "");
         const prefix = battle.isDuel ? "GHOST DUEL: " : (battle.isSurge ? "⚡ RIFT SURGE: " : "");
         document.getElementById("battleTitle").textContent = prefix + pSpec.name + " vs " + eSpec.name + " (Lv." + battle.spawn.level + ")";
         document.getElementById("battlePlayerImg").src = getPortraitDataUrl(pSpec);
@@ -2827,12 +2935,8 @@
 
         const muTag = pMu.label === "ADV" ? ' <span class="mu-pill mu-adv">ADV</span>' : (pMu.label === "RES" ? ' <span class="mu-pill mu-res">RES</span>' : "");
         const mvBox = document.getElementById("moveButtons");
-        mvBox.innerHTML = pSpec.moves.map((mvName, idx) =>
-          '<button type="button" class="primary" data-mv="' + idx + '">' + mvName + muTag + '</button>'
-        ).join("");
-        mvBox.querySelectorAll("[data-mv]").forEach(btn => {
-          btn.addEventListener("click", () => startTimingBar(Number(btn.dataset.mv)));
-        });
+        mvBox.innerHTML = pSpec.moves.map((mvName, idx) => '<button type="button" class="primary" data-mv="' + idx + '">' + mvName + muTag + '</button>').join("");
+        mvBox.querySelectorAll("[data-mv]").forEach(btn => btn.addEventListener("click", () => startTimingBar(Number(btn.dataset.mv))));
 
         const orbBtn = document.getElementById("overclockBtn");
         orbBtn.textContent = battle.overclockArmed ? "⚡ ORB ARMED" : "⚡ ORB (" + state.craftCharges.overclockedOrbs + ")";
@@ -2841,15 +2945,13 @@
 
         const capBtn = document.getElementById("captureBtn");
         capBtn.disabled = Boolean(battle.isDuel);
-        if (battle.isDuel) {
-          capBtn.textContent = "DUEL MODE";
-        } else {
+        if (battle.isDuel) capBtn.textContent = "DUEL MODE";
+        else {
           const hpRatio = 1 - Math.max(0, battle.eHp) / battle.eMax;
           const grace = (state.caught.length >= 63 && eSpec.rarity !== "Primeval") ? 0.05 : 0;
           const hotBonus = state.critStreak >= 3 ? 0.15 : 0;
           const orbBonus = battle.overclockArmed ? 0.25 : 0;
-          const odds = Math.min(98, Math.round((0.28 + hpRatio * 0.62 + grace + hotBonus + orbBonus) * 100));
-          capBtn.textContent = "CAPTURE (" + odds + "%)";
+          capBtn.textContent = "CAPTURE (" + Math.min(98, Math.round((0.28 + hpRatio * 0.62 + grace + hotBonus + orbBonus) * 100)) + "%)";
         }
       }
 
@@ -2861,84 +2963,54 @@
       }
 
       function openBattle(spawn, opts = {}) {
-        const activeMon = state.party[0];
-        const eSpec = BY_ID[spawn.speciesId];
-        const pMax = getPlayerMaxHp(activeMon);
+        const activeMon = state.party[0], eSpec = BY_ID[spawn.speciesId], pMax = getPlayerMaxHp(activeMon);
         battle = {
-          spawn, activeMon, pMax, pHp: pMax,
-          eMax: eSpec.hp + spawn.level * 5,
-          eHp: eSpec.hp + spawn.level * 5,
-          mendsLeft: 2,
-          tookDamage: false,
-          overclockArmed: false,
-          isSurge: Boolean(opts.isSurge),
-          isDuel: Boolean(opts.isDuel),
-          duelQueue: Array.isArray(opts.duelQueue) ? opts.duelQueue.slice(1) : [],
+          spawn, activeMon, pMax, pHp: pMax, eMax: eSpec.hp + spawn.level * 5, eHp: eSpec.hp + spawn.level * 5,
+          mendsLeft: 2, tookDamage: false, overclockArmed: false, isSurge: Boolean(opts.isSurge),
+          isDuel: Boolean(opts.isDuel), duelQueue: Array.isArray(opts.duelQueue) ? opts.duelQueue.slice(1) : [],
           timingActive: false, timingRaf: null, timingPos: 0, timingDir: 1, timingMoveIdx: 0, busy: false
         };
         document.getElementById("timingBox").classList.add("hidden");
         document.getElementById("swapDrawer").classList.add("hidden");
         document.getElementById("mendBtn").textContent = "RIFT MEND (2)";
         document.getElementById("mendBtn").disabled = false;
-        document.getElementById("battleLog").textContent = battle.isDuel
-          ? "Ghost Duel started against " + eSpec.name + "!"
-          : (battle.isSurge ? "RIFT SURGE AMBUSH! A stronger " + eSpec.name + " attacked!" : "A wild " + eSpec.name + " (" + eSpec.biome + ") appeared!");
+        document.getElementById("battleLog").textContent = battle.isDuel ? "Ghost Duel started against " + eSpec.name + "!" : (battle.isSurge ? "RIFT SURGE AMBUSH!" : "A wild " + eSpec.name + " appeared!");
         refreshBattleUI();
         document.getElementById("battleModal").classList.add("open");
         AudioEngine.startMusic(eSpec.rarity);
       }
 
-      function closeBattle() {
-        stopTimingBar(); AudioEngine.stopMusic();
-        document.getElementById("battleModal").classList.remove("open");
-        battle = null;
-      }
+      function closeBattle() { stopTimingBar(); AudioEngine.stopMusic(); document.getElementById("battleModal").classList.remove("open"); battle = null; }
 
       function spawnDamageFloat(text, side, color) {
         const stage = document.getElementById("arenaStage");
         if (!stage) return;
         const el = document.createElement("div");
-        el.className = "dmg-float"; el.textContent = text;
-        el.style.color = color || "#ffffff"; el.style.left = side === "enemy" ? "78%" : "22%";
+        el.className = "dmg-float"; el.textContent = text; el.style.color = color || "#fff"; el.style.left = side === "enemy" ? "78%" : "22%";
         stage.appendChild(el); setTimeout(() => el.remove(), 920);
       }
 
       function triggerArenaFx(side, isCrit) {
-        const stage = document.getElementById("arenaStage");
-        const pImg = document.getElementById("battlePlayerImg");
-        const eImg = document.getElementById("battleEnemyImg");
-        if (side === "enemy") {
-          pImg.classList.remove("lunge-right"); void pImg.offsetWidth; pImg.classList.add("lunge-right");
-          eImg.classList.remove("hit-flash"); void eImg.offsetWidth; eImg.classList.add("hit-flash");
-        } else {
-          eImg.classList.remove("lunge-left"); void eImg.offsetWidth; eImg.classList.add("lunge-left");
-          pImg.classList.remove("hit-flash"); void pImg.offsetWidth; pImg.classList.add("hit-flash");
-        }
+        const stage = document.getElementById("arenaStage"), pImg = document.getElementById("battlePlayerImg"), eImg = document.getElementById("battleEnemyImg");
+        if (side === "enemy") { pImg.classList.remove("lunge-right"); void pImg.offsetWidth; pImg.classList.add("lunge-right"); eImg.classList.remove("hit-flash"); void eImg.offsetWidth; eImg.classList.add("hit-flash"); }
+        else { eImg.classList.remove("lunge-left"); void eImg.offsetWidth; eImg.classList.add("lunge-left"); pImg.classList.remove("hit-flash"); void pImg.offsetWidth; pImg.classList.add("hit-flash"); }
         if (isCrit) { stage.classList.remove("shake-arena"); void stage.offsetWidth; stage.classList.add("shake-arena"); }
       }
 
       function startTimingBar(mvIdx) {
         if (!battle || battle.busy || battle.timingActive) return;
-        battle.busy = true; battle.timingActive = true; battle.timingMoveIdx = mvIdx;
-        battle.timingPos = 0; battle.timingDir = 1;
-
+        battle.busy = true; battle.timingActive = true; battle.timingMoveIdx = mvIdx; battle.timingPos = 0; battle.timingDir = 1;
         const eSpec = BY_ID[battle.spawn.speciesId];
         const hasPerk = state.caught.length >= 63 && eSpec.rarity !== "Primeval";
-        const critW = hasPerk ? 15 : 10;
-        const goodW = hasPerk ? 44 : 34;
-
-        document.getElementById("timingZoneGood").style.left = (50 - goodW / 2) + "%";
-        document.getElementById("timingZoneGood").style.width = goodW + "%";
-        document.getElementById("timingZoneCrit").style.left = (50 - critW / 2) + "%";
-        document.getElementById("timingZoneCrit").style.width = critW + "%";
-
+        const critW = hasPerk ? 15 : 10, goodW = hasPerk ? 44 : 34;
+        document.getElementById("timingZoneGood").style.left = (50 - goodW / 2) + "%"; document.getElementById("timingZoneGood").style.width = goodW + "%";
+        document.getElementById("timingZoneCrit").style.left = (50 - critW / 2) + "%"; document.getElementById("timingZoneCrit").style.width = critW + "%";
         const needle = document.getElementById("timingNeedle");
         needle.classList.toggle("hot-hand", state.critStreak >= 3);
         document.getElementById("timingBox").classList.remove("hidden");
-
         let lastTs = performance.now();
         const speed = eSpec.rarity === "Primeval" ? 132 : (eSpec.rarity === "Apex" ? 112 : 95);
-        const tick = (ts) => {
+        const tick = ts => {
           if (!battle || !battle.timingActive) return;
           const dt = Math.min(0.05, (ts - lastTs) / 1000); lastTs = ts;
           battle.timingPos += battle.timingDir * speed * dt;
@@ -2952,52 +3024,29 @@
 
       function resolveTimingStrike() {
         if (!battle || !battle.timingActive) return;
-        const pos = battle.timingPos, mvIdx = battle.timingMoveIdx;
-        const eSpec = BY_ID[battle.spawn.speciesId];
+        const pos = battle.timingPos, mvIdx = battle.timingMoveIdx, eSpec = BY_ID[battle.spawn.speciesId];
         const hasPerk = state.caught.length >= 63 && eSpec.rarity !== "Primeval";
-        const critHalf = hasPerk ? 7.5 : 5, goodHalf = hasPerk ? 22 : 17;
         const dist = Math.abs(pos - 50);
         stopTimingBar();
-
         let timingMult = 0.75, timingLabel = "GLANCE 0.75×", isCrit = false;
-        if (dist <= critHalf) {
-          timingMult = 1.5; timingLabel = "CRIT! 1.5×"; isCrit = true;
-          state.critStreak = (state.critStreak || 0) + 1;
-          if (state.critStreak > (state.maxCritStreak || 0)) state.maxCritStreak = state.critStreak;
-        } else {
-          state.critStreak = 0;
-          if (dist <= goodHalf) { timingMult = 1.0; timingLabel = "HIT 1.0×"; }
-        }
+        if (dist <= (hasPerk ? 7.5 : 5)) { timingMult = 1.5; timingLabel = "CRIT! 1.5×"; isCrit = true; state.critStreak++; state.maxCritStreak = Math.max(state.maxCritStreak, state.critStreak); }
+        else { state.critStreak = 0; if (dist <= (hasPerk ? 22 : 17)) { timingMult = 1.0; timingLabel = "HIT 1.0×"; } }
         executeTimedAttack(mvIdx, timingMult, timingLabel, isCrit);
       }
 
       function finishBattleWin(captured) {
         if (!battle) return;
-
-        // Ghost Duel relay flow
-        if (battle.isDuel) {
-          if (battle.duelQueue && battle.duelQueue.length > 0) {
-            const next = battle.duelQueue.shift();
-            const eSpec = BY_ID[next.speciesId];
-            battle.spawn = { uid: "duel_n_" + Date.now(), speciesId: next.speciesId, level: next.level, x: 0, y: 0 };
-            battle.eMax = eSpec.hp + next.level * 5;
-            battle.eHp = battle.eMax;
-            battle.busy = false;
-            document.getElementById("battleLog").textContent = "Rival sent out " + eSpec.name + " (Lv." + next.level + ")!";
-            refreshBattleUI();
-            return;
-          }
-          closeBattle();
-          AudioEngine.victory();
-          toast("Ghost Duel Won! 🏆");
-          return;
+        if (battle.isDuel && battle.duelQueue && battle.duelQueue.length > 0) {
+          const next = battle.duelQueue.shift(), eSpec = BY_ID[next.speciesId];
+          battle.spawn = { uid: "duel_n_" + Date.now(), speciesId: next.speciesId, level: next.level, x: 0, y: 0 };
+          battle.eMax = eSpec.hp + next.level * 5; battle.eHp = battle.eMax; battle.busy = false;
+          document.getElementById("battleLog").textContent = "Rival sent out " + eSpec.name + "!";
+          refreshBattleUI(); return;
         }
+        if (battle.isDuel) { closeBattle(); AudioEngine.victory(); toast("Ghost Duel Won! 🏆"); return; }
 
-        const pSpec = BY_ID[battle.activeMon.speciesId];
-        const eSpec = BY_ID[battle.spawn.speciesId];
+        const pSpec = BY_ID[battle.activeMon.speciesId], eSpec = BY_ID[battle.spawn.speciesId];
         const pMu = getBiomeMultiplier(pSpec.biome, eSpec.biome, eSpec.rarity);
-
-        // Record skill badges & Bond wins
         state.battleWinsBySpecies[pSpec.id] = (state.battleWinsBySpecies[pSpec.id] || 0) + 1;
         state.battleWinsByBiome[pSpec.biome] = (state.battleWinsByBiome[pSpec.biome] || 0) + 1;
         if (battle.spawn.level - battle.activeMon.level >= 5) state.davidWins++;
@@ -3018,75 +3067,48 @@
           const shardBonus = (!isNew ? 1 : 0) + (state.critStreak >= 3 ? 1 : 0) + (battle.isSurge ? 1 : 0);
           if (shardBonus > 0) state.shards[eSpec.biome] = (state.shards[eSpec.biome] || 0) + shardBonus;
           recordDailyBountyCatch(eSpec);
-          const seekerGain = awardSeekerXp(eSpec, isNew, mult);
-          msg = (isNew ? "Captured " : "Caught duplicate ") + eSpec.name + "! +" + seekerGain + " XP" + (shardBonus ? " · +" + shardBonus + " " + eSpec.biome + " Shard" : "");
-        } else {
-          const shardDrop = (state.critStreak >= 3 ? 1 : 0) + (battle.isSurge ? 1 : 0);
-          if (shardDrop > 0) state.shards[eSpec.biome] = (state.shards[eSpec.biome] || 0) + shardDrop;
-          evaluateBadges(false);
-        }
+          msg = "Captured " + eSpec.name + "! +" + awardSeekerXp(eSpec, isNew, mult) + " XP";
+        } else { evaluateBadges(false); }
 
         battle.activeMon.xp += (45 + battle.spawn.level * 6) * mult;
-        while (battle.activeMon.xp >= 100 && battle.activeMon.level < 100) {
-          battle.activeMon.xp -= 100; battle.activeMon.level++;
-        }
-
-        const wasSurge = battle.isSurge;
-        const origBiome = eSpec.biome;
-        const origLv = battle.spawn.level;
+        while (battle.activeMon.xp >= 100 && battle.activeMon.level < 100) { battle.activeMon.xp -= 100; battle.activeMon.level++; }
+        const wasSurge = battle.isSurge, origBiome = eSpec.biome, origLv = battle.spawn.level;
         state.spawns = state.spawns.filter(s => s.uid !== battle.spawn.uid);
         selectedSpawnId = state.spawns[0]?.uid || null;
-        closeBattle(); AudioEngine.victory(); saveState(); renderHunt(); renderBadges();
-        toast(msg);
+        closeBattle(); AudioEngine.victory(); saveState(); renderHunt(); renderBadges(); toast(msg);
 
-        // ~20% chance for back-to-back Rift Surge Ambush
         if (!wasSurge && Math.random() < 0.2) {
           const pool = ROSTER.filter(m => m.biome === origBiome && m.rarity !== "Primeval");
           const amb = pool[Math.floor(Math.random() * pool.length)] || eSpec;
-          setTimeout(() => {
-            if (!battle) openBattle({ uid: "surge_" + Date.now(), speciesId: amb.id, level: origLv + 1, x: state.pos.x, y: state.pos.y }, { isSurge: true });
-          }, 800);
+          setTimeout(() => { if (!battle) openBattle({ uid: "surge_" + Date.now(), speciesId: amb.id, level: origLv + 1, x: state.pos.x, y: state.pos.y }, { isSurge: true }); }, 800);
         }
       }
 
       function enemyCounter() {
         if (!battle) return;
-        const pSpec = BY_ID[battle.activeMon.speciesId];
-        const eSpec = BY_ID[battle.spawn.speciesId];
+        const pSpec = BY_ID[battle.activeMon.speciesId], eSpec = BY_ID[battle.spawn.speciesId];
         const eMu = getBiomeMultiplier(eSpec.biome, pSpec.biome, pSpec.rarity);
         const dmg = Math.max(5, Math.round((eSpec.atk * 0.65 + battle.spawn.level * 1.1 - pSpec.def * 0.25) * eMu.mult));
-        battle.pHp -= dmg;
-        battle.tookDamage = true;
-        AudioEngine.enemyHit();
-        triggerArenaFx("player", eMu.label === "ADV");
-        spawnDamageFloat("-" + dmg, "player", "#fda4af");
+        battle.pHp -= dmg; battle.tookDamage = true;
+        AudioEngine.enemyHit(); triggerArenaFx("player", eMu.label === "ADV"); spawnDamageFloat("-" + dmg, "player", "#fda4af");
         refreshBattleUI();
-        const tag = eMu.label === "ADV" ? " (SUPER EFFECTIVE!)" : (eMu.label === "RES" ? " (RESISTED)" : "");
-        document.getElementById("battleLog").textContent += " " + eSpec.name + " hit back for " + dmg + tag + ".";
+        document.getElementById("battleLog").textContent += " " + eSpec.name + " hit back for " + dmg + ".";
         battle.busy = false;
-        if (battle.pHp <= 0) {
-          closeBattle(); AudioEngine.fail(); toast("Your monster fainted — returned to radar.");
-        }
+        if (battle.pHp <= 0) { closeBattle(); AudioEngine.fail(); toast("Your monster fainted."); }
       }
 
       function executeTimedAttack(mvIdx, timingMult, timingLabel, isCrit) {
         if (!battle) return;
-        const pSpec = BY_ID[battle.activeMon.speciesId];
-        const eSpec = BY_ID[battle.spawn.speciesId];
+        const pSpec = BY_ID[battle.activeMon.speciesId], eSpec = BY_ID[battle.spawn.speciesId];
         const mvName = pSpec.moves[mvIdx] || "Rift Slash";
         const mvPower = (MOVE_POOL.find(m => m.name === mvName) || MOVE_POOL[0]).power;
         const pMu = getBiomeMultiplier(pSpec.biome, eSpec.biome, eSpec.rarity);
         const dmg = Math.max(6, Math.round((mvPower + pSpec.atk * 0.5 + battle.activeMon.level * 1.5 - eSpec.def * 0.2) * timingMult * pMu.mult));
-
         battle.eHp -= dmg;
         if (isCrit) AudioEngine.crit(); else AudioEngine.hit();
-        triggerArenaFx("enemy", isCrit);
-        spawnDamageFloat((isCrit ? "CRIT! -" : "-") + dmg, "enemy", isCrit ? "#fde047" : (timingMult < 1 ? "#94a3b8" : "#22d3ee"));
-
-        const tag = pMu.label === "ADV" ? " SUPER EFFECTIVE! " + pMu.mult + "×" : (pMu.label === "RES" ? " RESISTED " + pMu.mult + "×" : "");
-        document.getElementById("battleLog").textContent = pSpec.name + " used " + mvName + " (" + timingLabel + ") for " + dmg + tag + ".";
+        triggerArenaFx("enemy", isCrit); spawnDamageFloat((isCrit ? "CRIT! -" : "-") + dmg, "enemy", isCrit ? "#fde047" : "#22d3ee");
+        document.getElementById("battleLog").textContent = pSpec.name + " used " + mvName + " (" + timingLabel + ") for " + dmg + ".";
         refreshBattleUI();
-
         if (battle.eHp <= 0) setTimeout(() => finishBattleWin(!battle.isDuel), 450);
         else setTimeout(enemyCounter, 480);
       }
@@ -3095,36 +3117,24 @@
         if (!battle || battle.busy || battle.isDuel) return;
         battle.busy = true;
         const stage = document.getElementById("arenaStage");
-        if (stage) {
-          const orb = document.createElement("div");
-          orb.className = "capture-orb" + (battle.overclockArmed ? " overclocked" : "");
-          stage.appendChild(orb); setTimeout(() => orb.remove(), 580);
-        }
+        if (stage) { const orb = document.createElement("div"); orb.className = "capture-orb" + (battle.overclockArmed ? " overclocked" : ""); stage.appendChild(orb); setTimeout(() => orb.remove(), 580); }
         const eSpec = BY_ID[battle.spawn.speciesId];
         const hpRatio = 1 - Math.max(0, battle.eHp) / battle.eMax;
         const grace = (state.caught.length >= 63 && eSpec.rarity !== "Primeval") ? 0.05 : 0;
         const hotBonus = state.critStreak >= 3 ? 0.15 : 0;
         const orbBonus = battle.overclockArmed ? 0.25 : 0;
-        if (battle.overclockArmed) {
-          battle.overclockArmed = false;
-          state.craftCharges.overclockedOrbs = Math.max(0, state.craftCharges.overclockedOrbs - 1);
-        }
+        if (battle.overclockArmed) { battle.overclockArmed = false; state.craftCharges.overclockedOrbs = Math.max(0, state.craftCharges.overclockedOrbs - 1); }
         const chance = Math.min(0.98, 0.28 + hpRatio * 0.62 + grace + hotBonus + orbBonus);
         AudioEngine.capture();
         setTimeout(() => {
           if (!battle) return;
-          if (Math.random() <= chance) {
-            document.getElementById("battleLog").textContent = "Rift Core locked! Captured " + eSpec.name + "!";
-            setTimeout(() => finishBattleWin(true), 400);
-          } else {
-            document.getElementById("battleLog").textContent = eSpec.name + " broke free!";
-            AudioEngine.fail(); setTimeout(enemyCounter, 360);
-          }
+          if (Math.random() <= chance) { document.getElementById("battleLog").textContent = "Captured " + eSpec.name + "!"; setTimeout(() => finishBattleWin(true), 400); }
+          else { document.getElementById("battleLog").textContent = eSpec.name + " broke free!"; AudioEngine.fail(); setTimeout(enemyCounter, 360); }
         }, 420);
       }
 
       // =======================================================================
-      // 10. NAVIGATION, SAVE EXPORT/IMPORT, EVENTS & BOOT
+      // 10. NAVIGATION, EVENTS & BOOT
       // =======================================================================
       function setTab(tab) {
         ["Hunt", "Dex", "Party", "Badges", "Info", "Save"].forEach(name => {
@@ -3139,7 +3149,7 @@
         if (tab === "info") renderInfo();
         if (tab === "save") {
           updateSaveMeta();
-          try { document.getElementById("exportCodeArea").value = btoa(unescape(encodeURIComponent(JSON.stringify({ version: 3, completionistSeal: state.completionistSeal, state })))); } catch (e) {}
+          try { document.getElementById("exportCodeArea").value = btoa(unescape(encodeURIComponent(JSON.stringify({ version: 3, mode: state.mode, completionistSeal: state.completionistSeal, state })))); } catch (e) {}
         }
       }
 
@@ -3158,72 +3168,49 @@
 
       function bindEvents() {
         document.addEventListener("pointerdown", () => AudioEngine.unlock(), { once: true });
-
         document.getElementById("soundToggleBtn").addEventListener("click", () => {
           state.soundEnabled = !state.soundEnabled;
           if (!state.soundEnabled) AudioEngine.stopMusic();
           else if (battle) AudioEngine.startMusic(BY_ID[battle.spawn.speciesId].rarity);
           updateSoundBtn(); saveState();
         });
-
         document.getElementById("stormBtn").addEventListener("click", () => {
-          if (isStormActive()) {
-            state.riftStormUntil = 0; toast("Rift Storm ended.");
-          } else {
-            state.riftStormUntil = Date.now() + 15 * 60 * 1000;
-            AudioEngine.alert(true); toast("⚡ RIFT STORM ACTIVE for 15 minutes! Rare/Apex boosted.");
-          }
+          if (isStormActive()) { state.riftStormUntil = 0; toast("Rift Storm ended."); }
+          else { state.riftStormUntil = Date.now() + 15 * 60 * 1000; AudioEngine.alert(true); toast("⚡ RIFT STORM ACTIVE for 15 minutes!"); }
           saveState(); updateStormButton(); renderHuntBuffsAndBounty();
         });
 
+        // Option A: Separate Sandbox save for DEMO, permanent save for GPS
         document.getElementById("modeBtn").addEventListener("click", () => {
           AudioEngine.ui();
-          if (state.mode === "DEMO") {
-            if (!navigator.geolocation) return toast("GPS unavailable — staying in DEMO.");
-            state.mode = "GPS";
-            gpsWatchId = navigator.geolocation.watchPosition(
-              pos => {
-                state.pos.x = (pos.coords.longitude % 0.01) * 111000;
-                state.pos.y = (pos.coords.latitude % 0.01) * 111000;
-                renderHunt();
-              },
-              () => { state.mode = "DEMO"; updateModeBtn(); toast("GPS permission denied — reverted to DEMO."); },
-              { enableHighAccuracy: true, maximumAge: 3000, timeout: 8000 }
-            );
-          } else {
-            if (gpsWatchId !== null && navigator.geolocation) { navigator.geolocation.clearWatch(gpsWatchId); gpsWatchId = null; }
-            state.mode = "DEMO";
-          }
-          updateModeBtn(); saveState(); renderHunt();
+          saveState();
+          const nextMode = state.mode === "DEMO" ? "GPS" : "DEMO";
+          lastGpsFix = null;
+          state = loadStateForMode(nextMode);
+          selectedSpawnId = state.spawns[0]?.uid || null;
+          updateModeBtn(); updateSoundBtn(); evaluateBadges(true);
+          if (nextMode === "GPS") startGpsSensors(); else stopGpsSensors();
+          if (!state.spawns.length && !state.lastScanAt) spawnWave(true);
+          else renderHunt();
+          renderDex(); renderParty(); renderBadges();
+          toast(nextMode === "GPS" ? "Switched to GPS Hunter profile." : "Switched to DEMO Sandbox profile.");
         });
 
         ["hunt", "dex", "party", "badges", "info", "save"].forEach(t => {
           document.getElementById("tab" + t.charAt(0).toUpperCase() + t.slice(1)).addEventListener("click", () => { AudioEngine.ui(); setTab(t); });
         });
-
         document.querySelectorAll("#infoMatrixFilter button").forEach(btn => {
-          btn.addEventListener("click", () => {
-            infoMatrixFocus = btn.dataset.focus || "All";
-            document.querySelectorAll("#infoMatrixFilter button").forEach(b => b.classList.toggle("active", b === btn));
-            AudioEngine.ui(); renderInfo();
-          });
+          btn.addEventListener("click", () => { infoMatrixFocus = btn.dataset.focus || "All"; document.querySelectorAll("#infoMatrixFilter button").forEach(b => b.classList.toggle("active", b === btn)); AudioEngine.ui(); renderInfo(); });
         });
-
         document.getElementById("scanBtn").addEventListener("click", () => spawnWave(false));
         document.getElementById("radarBiomeSelect").addEventListener("change", () => renderHunt());
         document.getElementById("dexSearch").addEventListener("input", renderDex);
         document.getElementById("dexBiomeSelect").addEventListener("change", renderDex);
         document.getElementById("dexRaritySelect").addEventListener("change", renderDex);
         document.getElementById("closeLoreBtn").addEventListener("click", () => document.getElementById("loreModal").classList.remove("open"));
-
         document.querySelectorAll("#scanRadiusToggle button").forEach(btn => {
-          btn.addEventListener("click", () => {
-            state.scanRadius = Number(btn.dataset.radius);
-            document.querySelectorAll("#scanRadiusToggle button").forEach(b => b.classList.toggle("active", b === btn));
-            saveState(); renderHunt();
-          });
+          btn.addEventListener("click", () => { state.scanRadius = Number(btn.dataset.radius); document.querySelectorAll("#scanRadiusToggle button").forEach(b => b.classList.toggle("active", b === btn)); saveState(); renderHunt(); });
         });
-
         document.querySelectorAll("#dpad button").forEach(btn => {
           btn.addEventListener("click", () => {
             const dx = Number(btn.dataset.dx), dy = Number(btn.dataset.dy);
@@ -3233,29 +3220,19 @@
             AudioEngine.step(); saveState(); renderHunt();
           });
         });
-
         document.getElementById("radar").addEventListener("click", e => {
-          const canvas = e.currentTarget, rect = canvas.getBoundingClientRect();
-          const dpr = canvas.width / rect.width;
+          const canvas = e.currentTarget, rect = canvas.getBoundingClientRect(), dpr = canvas.width / rect.width;
           const mx = (e.clientX - rect.left) * dpr, my = (e.clientY - rect.top) * dpr;
-          const cx = canvas.width / 2, cy = canvas.height / 2;
-          const scale = (Math.min(canvas.width, canvas.height) * 0.43) / state.scanRadius;
+          const cx = canvas.width / 2, cy = canvas.height / 2, scale = (Math.min(canvas.width, canvas.height) * 0.43) / state.scanRadius;
           let hit = null, best = 24 * dpr;
           for (const s of state.spawns) {
             const d = Math.hypot(cx + (s.x - state.pos.x) * scale - mx, cy + (s.y - state.pos.y) * scale - my);
             if (d < best) { best = d; hit = s; }
           }
-          if (hit) {
-            selectedSpawnId = hit.uid; renderHunt();
-            if (Math.hypot(hit.x - state.pos.x, hit.y - state.pos.y) <= ENGAGE_RADIUS) openBattle(hit);
-          }
+          if (hit) { selectedSpawnId = hit.uid; renderHunt(); if (Math.hypot(hit.x - state.pos.x, hit.y - state.pos.y) <= ENGAGE_RADIUS) openBattle(hit); }
         });
-
         document.getElementById("strikeBtn").addEventListener("click", resolveTimingStrike);
-        document.addEventListener("keydown", e => {
-          if (e.code === "Space" && battle && battle.timingActive) { e.preventDefault(); resolveTimingStrike(); }
-        });
-
+        document.addEventListener("keydown", e => { if (e.code === "Space" && battle && battle.timingActive) { e.preventDefault(); resolveTimingStrike(); } });
         document.getElementById("mendBtn").addEventListener("click", () => {
           if (!battle || battle.busy || battle.mendsLeft <= 0) return;
           battle.busy = true; battle.mendsLeft--;
@@ -3264,75 +3241,47 @@
           AudioEngine.badge(); spawnDamageFloat("+" + heal, "player", "#34d399");
           document.getElementById("mendBtn").textContent = "RIFT MEND (" + battle.mendsLeft + ")";
           if (battle.mendsLeft <= 0) document.getElementById("mendBtn").disabled = true;
-          document.getElementById("battleLog").textContent = "Rift Mend restored " + heal + " HP!";
           refreshBattleUI(); setTimeout(enemyCounter, 460);
         });
-
-        document.getElementById("overclockBtn").addEventListener("click", () => {
-          if (!battle || battle.isDuel || state.craftCharges.overclockedOrbs <= 0) return;
-          battle.overclockArmed = !battle.overclockArmed;
-          AudioEngine.ui(); refreshBattleUI();
-        });
-
+        document.getElementById("overclockBtn").addEventListener("click", () => { if (!battle || battle.isDuel || state.craftCharges.overclockedOrbs <= 0) return; battle.overclockArmed = !battle.overclockArmed; AudioEngine.ui(); refreshBattleUI(); });
         document.getElementById("captureBtn").addEventListener("click", attemptCapture);
-        document.getElementById("runBtn").addEventListener("click", () => {
-          closeBattle(); AudioEngine.fail(); toast("Fled from battle.");
-        });
-
+        document.getElementById("runBtn").addEventListener("click", () => { closeBattle(); AudioEngine.fail(); toast("Fled from battle."); });
         document.getElementById("swapBtn").addEventListener("click", () => {
           const drawer = document.getElementById("swapDrawer");
           drawer.classList.toggle("hidden");
-          drawer.innerHTML = state.party.map((p, idx) =>
-            '<button type="button" data-sw="' + idx + '" class="' + (p === battle.activeMon ? "active" : "") + '">' +
-              BY_ID[p.speciesId].name + ' Lv.' + p.level + '</button>'
-          ).join("");
-          drawer.querySelectorAll("[data-sw]").forEach(b => {
-            b.addEventListener("click", () => {
-              const p = state.party[Number(b.dataset.sw)];
-              if (p && p !== battle.activeMon) {
-                battle.activeMon = p; battle.pMax = getPlayerMaxHp(p); battle.pHp = battle.pMax;
-                drawer.classList.add("hidden"); refreshBattleUI(); toast("Swapped in " + BY_ID[p.speciesId].name + "!");
-              }
-            });
-          });
+          drawer.innerHTML = state.party.map((p, idx) => '<button type="button" data-sw="' + idx + '" class="' + (p === battle.activeMon ? "active" : "") + '">' + BY_ID[p.speciesId].name + ' Lv.' + p.level + '</button>').join("");
+          drawer.querySelectorAll("[data-sw]").forEach(b => b.addEventListener("click", () => {
+            const p = state.party[Number(b.dataset.sw)];
+            if (p && p !== battle.activeMon) { battle.activeMon = p; battle.pMax = getPlayerMaxHp(p); battle.pHp = battle.pMax; drawer.classList.add("hidden"); refreshBattleUI(); }
+          }));
         });
 
         const fileIn = document.getElementById("importSaveInput");
         document.getElementById("exportSaveBtn").addEventListener("click", () => {
-          const blob = new Blob([JSON.stringify({ version: 3, exportedAt: new Date().toISOString(), completionistSeal: state.completionistSeal, state }, null, 2)], { type: "application/json" });
-          const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "rift-hunters-v3-save.json"; a.click();
+          const blob = new Blob([JSON.stringify({ version: 3, mode: state.mode, exportedAt: new Date().toISOString(), completionistSeal: state.completionistSeal, state }, null, 2)], { type: "application/json" });
+          const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "rift-hunters-" + state.mode.toLowerCase() + "-save.json"; a.click();
           toast("Save .json downloaded!");
         });
         document.getElementById("importSaveBtn").addEventListener("click", () => fileIn.click());
         fileIn.addEventListener("change", async e => {
           const f = e.target.files?.[0]; if (!f) return;
-          try {
-            state = sanitizeState(JSON.parse(await f.text()));
-            evaluateBadges(true); saveState(); renderHunt(); renderDex(); renderParty(); renderBadges(); toast("Save restored!");
-          } catch (err) { toast("Invalid .json save file."); }
+          try { state = sanitizeState(JSON.parse(await f.text()), state.mode); evaluateBadges(true); saveState(); renderHunt(); renderDex(); renderParty(); renderBadges(); toast("Save restored!"); }
+          catch (err) { toast("Invalid .json save file."); }
           fileIn.value = "";
         });
-
         document.getElementById("refreshCodeBtn").addEventListener("click", () => {
-          try { document.getElementById("exportCodeArea").value = btoa(unescape(encodeURIComponent(JSON.stringify({ version: 3, completionistSeal: state.completionistSeal, state })))); toast("Save code refreshed."); } catch (e) {}
+          try { document.getElementById("exportCodeArea").value = btoa(unescape(encodeURIComponent(JSON.stringify({ version: 3, mode: state.mode, completionistSeal: state.completionistSeal, state })))); toast("Save code refreshed."); } catch (e) {}
         });
-        document.getElementById("copyCodeBtn").addEventListener("click", () => {
-          const area = document.getElementById("exportCodeArea"); area.select();
-          try { document.execCommand("copy"); toast("Save code copied!"); } catch (e) { toast("Copy manually."); }
-        });
+        document.getElementById("copyCodeBtn").addEventListener("click", () => { const area = document.getElementById("exportCodeArea"); area.select(); try { document.execCommand("copy"); toast("Save code copied!"); } catch (e) { toast("Copy manually."); } });
         document.getElementById("loadCodeBtn").addEventListener("click", () => {
-          try {
-            const raw = document.getElementById("importCodeArea").value.trim().replace(/\s+/g, "");
-            state = sanitizeState(JSON.parse(decodeURIComponent(escape(atob(raw)))));
-            evaluateBadges(true); saveState(); renderHunt(); renderDex(); renderParty(); renderBadges(); toast("Save code loaded!");
-          } catch (err) { toast("Invalid Save Code."); }
+          try { const raw = document.getElementById("importCodeArea").value.trim().replace(/\s+/g, ""); state = sanitizeState(JSON.parse(decodeURIComponent(escape(atob(raw)))), state.mode); evaluateBadges(true); saveState(); renderHunt(); renderDex(); renderParty(); renderBadges(); toast("Save code loaded!"); }
+          catch (err) { toast("Invalid Save Code."); }
         });
-
         document.getElementById("resetBtn").addEventListener("click", () => document.getElementById("resetModal").classList.add("open"));
         document.getElementById("cancelResetBtn").addEventListener("click", () => document.getElementById("resetModal").classList.remove("open"));
         document.getElementById("confirmResetBtn").addEventListener("click", () => {
-          try { localStorage.removeItem(SAVE_KEY); } catch (e) {}
-          state = defaultState(); document.getElementById("resetModal").classList.remove("open");
+          try { localStorage.removeItem(getSaveKeyForMode(state.mode)); } catch (e) {}
+          state = defaultState(state.mode); document.getElementById("resetModal").classList.remove("open");
           evaluateBadges(true); spawnWave(true); renderDex(); renderParty(); renderBadges(); toast("Save reset!");
         });
       }
@@ -3346,6 +3295,7 @@
         updateModeBtn(); updateSoundBtn();
         document.querySelectorAll("#scanRadiusToggle button").forEach(b => b.classList.toggle("active", Number(b.dataset.radius) === state.scanRadius));
         evaluateBadges(true); bindEvents();
+        if (state.mode === "GPS") startGpsSensors();
         if (!state.spawns.length && !state.lastScanAt) spawnWave(true); else renderHunt();
         renderDex(); renderParty(); renderBadges(); renderInfo();
         setInterval(() => { if (!document.getElementById("viewHunt").classList.contains("hidden")) updateStormButton(); }, 1000);
