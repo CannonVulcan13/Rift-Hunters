@@ -1,4 +1,4 @@
-const CACHE_NAME = 'rift-hunters-v9';
+const CACHE_NAME = 'rift-hunters-v10';
 const ASSETS = [
   './',
   './index.html',
